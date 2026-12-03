@@ -13,6 +13,7 @@
 
 | Issue | Comment |
 |-------|---------|
+| [#1](https://github.com/wazuh/wazuh-indexer-security/issues/1) | Extend the `wazuh-indexer-security` plugin instead of `opensearch-security` |
 
 ### Removed
 
