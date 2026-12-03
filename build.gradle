@@ -86,7 +86,7 @@ opensearchplugin {
     name 'wazuh-indexer-reports-scheduler'
     description 'Scheduler for Dashboards Reports Plugin'
     classname "org.opensearch.reportsscheduler.ReportsSchedulerPlugin"
-    extendedPlugins = ['opensearch-job-scheduler','opensearch-security;optional=true']
+    extendedPlugins = ['opensearch-job-scheduler','wazuh-indexer-security;optional=true']
 }
 
 publishing {
