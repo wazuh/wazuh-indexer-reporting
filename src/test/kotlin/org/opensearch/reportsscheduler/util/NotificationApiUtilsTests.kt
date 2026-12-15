@@ -6,6 +6,8 @@
 package org.opensearch.reportsscheduler.util
 
 import kotlinx.coroutines.runBlocking
+import org.apache.logging.log4j.Level
+import org.apache.logging.log4j.LogManager
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Assertions.assertTrue
@@ -16,9 +18,11 @@ import org.opensearch.reportsscheduler.model.ReportDefinition
 import org.opensearch.reportsscheduler.model.ReportDefinitionDetails
 import org.opensearch.reportsscheduler.security.DeliveryUserContextElement
 import org.opensearch.reportsscheduler.util.NotificationsClientStub.Companion.ACTIVE_RESPONSE_CHANNEL_ID
+import org.opensearch.reportsscheduler.util.NotificationsClientStub.Companion.DENIED_CHANNEL_ID
 import org.opensearch.reportsscheduler.util.NotificationsClientStub.Companion.FORBIDDEN_CHANNEL_ID
 import org.opensearch.reportsscheduler.util.NotificationsClientStub.Companion.SLACK_CHANNEL_ID
 import org.opensearch.reportsscheduler.util.NotificationsClientStub.Companion.WEBHOOK_CHANNEL_ID
+import org.opensearch.test.MockLogAppender
 
 internal class NotificationApiUtilsTests {
     private val notifications = NotificationsClientStub()
@@ -54,6 +58,43 @@ internal class NotificationApiUtilsTests {
     fun `test a channel the user may not read is skipped and the other channels are still delivered`() {
         deliver(definitionDeliveredTo(FORBIDDEN_CHANNEL_ID, "missing-channel", SLACK_CHANNEL_ID))
 
+        assertEquals(listOf(listOf(SLACK_CHANNEL_ID)), sentChannelIds())
+    }
+
+    @Test
+    fun `test a channel the Notifications plugin refuses is logged with the reason, and a missing one as not found`() {
+        val logger = LogManager.getLogger(NotificationApiUtils::class.java)
+        MockLogAppender.createForLoggers(logger).use { appender ->
+            appender.addExpectation(
+                MockLogAppender.SeenEventExpectation(
+                    "refused channel",
+                    logger.name,
+                    Level.WARN,
+                    "Report instance instance-id was not delivered to channel $DENIED_CHANNEL_ID as user [report-user]: " +
+                        "Permission denied for NotificationConfig $DENIED_CHANNEL_ID"
+                )
+            )
+            appender.addExpectation(
+                MockLogAppender.UnseenEventExpectation(
+                    "refused channel logged as missing",
+                    logger.name,
+                    Level.ERROR,
+                    "NotificationConfigInfo with id $DENIED_CHANNEL_ID was not found."
+                )
+            )
+            appender.addExpectation(
+                MockLogAppender.SeenEventExpectation(
+                    "missing channel",
+                    logger.name,
+                    Level.ERROR,
+                    "NotificationConfigInfo with id missing-channel was not found."
+                )
+            )
+
+            deliver(definitionDeliveredTo(DENIED_CHANNEL_ID, "missing-channel", SLACK_CHANNEL_ID))
+
+            appender.assertAllExpectationsMatched()
+        }
         assertEquals(listOf(listOf(SLACK_CHANNEL_ID)), sentChannelIds())
     }
 

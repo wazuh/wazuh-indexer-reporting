@@ -55,6 +55,8 @@ import java.util.concurrent.CopyOnWriteArrayList
  * - [SLACK_CHANNEL_ID] and [WEBHOOK_CHANNEL_ID]: messaging channels.
  * - [ACTIVE_RESPONSE_CHANNEL_ID]: an active_response channel.
  * - [FORBIDDEN_CHANNEL_ID]: a config read fails with a security exception, as for a channel the user may not read.
+ * - [DENIED_CHANNEL_ID]: the Notifications plugin refuses the config read with a 403, as when it filters channels
+ *   by backend roles.
  * Any other id is not found. Every index request succeeds and creates the document [INDEXED_ID]. A get returns
  * the source put in [documents] for its id, and an update of an existing document succeeds.
  *
@@ -70,6 +72,7 @@ internal class NotificationsClientStub private constructor(val threadContext: Th
         const val WEBHOOK_CHANNEL_ID = "webhook-channel"
         const val ACTIVE_RESPONSE_CHANNEL_ID = "active-response-channel"
         const val FORBIDDEN_CHANNEL_ID = "forbidden-channel"
+        const val DENIED_CHANNEL_ID = "denied-channel"
         const val INDEXED_ID = "instance-id"
         private const val WAIT_MS = 5000L
 
@@ -142,7 +145,10 @@ internal class NotificationsClientStub private constructor(val threadContext: Th
             channelId == FORBIDDEN_CHANNEL_ID -> listener.onFailure(
                 OpenSearchSecurityException("no permissions for [cluster:admin/opensearch/notifications/configs/get]", RestStatus.FORBIDDEN)
             )
-            channel == null -> listener.onFailure(OpenSearchStatusException("$channelId not found", RestStatus.NOT_FOUND))
+            channelId == DENIED_CHANNEL_ID -> listener.onFailure(
+                OpenSearchStatusException("Permission denied for NotificationConfig $channelId", RestStatus.FORBIDDEN)
+            )
+            channel == null -> listener.onFailure(OpenSearchStatusException("NotificationConfig $channelId not found", RestStatus.NOT_FOUND))
             else -> listener.onResponse(GetNotificationConfigResponse(NotificationConfigSearchResult(listOf(channel))))
         }
     }

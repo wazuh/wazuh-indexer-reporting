@@ -33,7 +33,7 @@ import kotlin.coroutines.suspendCoroutine
 
 internal object NotificationApiUtils {
 
-    private val log = LogManager.getLogger(NotificationApiUtils::class)
+    private val log = LogManager.getLogger(NotificationApiUtils::class.java)
     private val scope: CoroutineScope = CoroutineScope(Dispatchers.IO)
 
     /**
@@ -51,7 +51,8 @@ internal object NotificationApiUtils {
     )
 
     /**
-     * Gets a NotificationConfigInfo object by ID if it exists.
+     * Gets a NotificationConfigInfo object by ID, or null if it does not exist. Any other error, such as the
+     * Notifications plugin refusing the read to the user, is thrown.
      */
     private suspend fun getNotificationConfigInfo(client: NodeClient, id: String): NotificationConfigInfo? {
         return try {
@@ -61,9 +62,10 @@ internal object NotificationApiUtils {
         } catch (e: OpenSearchSecurityException) {
             throw e
         } catch (e: OpenSearchStatusException) {
-            if (e.status() == RestStatus.NOT_FOUND) {
-                log.debug("Notification config [$id] was not found")
+            if (e.status() != RestStatus.NOT_FOUND) {
+                throw e
             }
+            log.debug("Notification config [$id] was not found")
             null
         }
     }
