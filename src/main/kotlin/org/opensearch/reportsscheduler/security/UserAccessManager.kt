@@ -86,8 +86,8 @@ internal object UserAccessManager {
             return null
         }
         val name = access.find { it.startsWith(USER_TAG) }?.substring(USER_TAG.length)
-        val backendRoles = access.filter { it.startsWith(ROLE_TAG) }.map { it.substring(ROLE_TAG.length) }
-        val roles = access.filter { it.startsWith(BACKEND_ROLE_TAG) }.map { it.substring(BACKEND_ROLE_TAG.length) }
+        val roles = access.filter { it.startsWith(ROLE_TAG) }.map { it.substring(ROLE_TAG.length) }
+        val backendRoles = access.filter { it.startsWith(BACKEND_ROLE_TAG) }.map { it.substring(BACKEND_ROLE_TAG.length) }
         return User(name, backendRoles, roles, listOf())
     }
 

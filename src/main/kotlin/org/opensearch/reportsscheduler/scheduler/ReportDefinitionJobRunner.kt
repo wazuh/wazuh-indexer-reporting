@@ -15,6 +15,7 @@ import org.opensearch.reportsscheduler.ReportsSchedulerPlugin.Companion.LOG_PREF
 import org.opensearch.reportsscheduler.index.ReportInstancesIndex
 import org.opensearch.reportsscheduler.model.ReportDefinitionDetails
 import org.opensearch.reportsscheduler.model.ReportInstance
+import org.opensearch.reportsscheduler.security.UserAccessManager
 import org.opensearch.reportsscheduler.util.logger
 import java.time.Instant
 
@@ -43,7 +44,11 @@ internal object ReportDefinitionJobRunner : ScheduledJobRunner {
                 reportDefinitionDetails,
                 ReportInstance.Status.Success
             ) // TODO: Revert to Scheduled when background job execution supported
-            val id = ReportInstancesIndex.createReportInstance(reportInstance)
+            // A scheduled report is delivered as the owner of its definition.
+            val id = ReportInstancesIndex.createAndDeliverReportInstance(
+                reportInstance,
+                UserAccessManager.getUserFromAccess(job.access)
+            )
             if (id == null) {
                 log.warn("$LOG_PREFIX:runJob-job creation failed for $reportInstance")
             } else {

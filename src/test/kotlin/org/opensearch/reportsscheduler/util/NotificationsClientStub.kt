@@ -1,0 +1,140 @@
+/*
+ * Copyright OpenSearch Contributors
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+package org.opensearch.reportsscheduler.util
+
+import com.nhaarman.mockitokotlin2.mock
+import com.nhaarman.mockitokotlin2.whenever
+import org.opensearch.OpenSearchSecurityException
+import org.opensearch.OpenSearchStatusException
+import org.opensearch.action.ActionRequest
+import org.opensearch.action.ActionType
+import org.opensearch.action.index.IndexAction
+import org.opensearch.action.index.IndexResponse
+import org.opensearch.common.settings.Settings
+import org.opensearch.common.util.concurrent.ThreadContext
+import org.opensearch.commons.ConfigConstants.OPENSEARCH_SECURITY_INJECTED_ROLES
+import org.opensearch.commons.notifications.action.GetNotificationConfigRequest
+import org.opensearch.commons.notifications.action.GetNotificationConfigResponse
+import org.opensearch.commons.notifications.action.NotificationsActions.GET_NOTIFICATION_CONFIG_ACTION_TYPE
+import org.opensearch.commons.notifications.action.NotificationsActions.SEND_NOTIFICATION_ACTION_TYPE
+import org.opensearch.commons.notifications.action.SendNotificationRequest
+import org.opensearch.commons.notifications.action.SendNotificationResponse
+import org.opensearch.commons.notifications.model.ActiveResponse
+import org.opensearch.commons.notifications.model.BaseConfigData
+import org.opensearch.commons.notifications.model.ConfigType
+import org.opensearch.commons.notifications.model.NotificationConfig
+import org.opensearch.commons.notifications.model.NotificationConfigInfo
+import org.opensearch.commons.notifications.model.NotificationConfigSearchResult
+import org.opensearch.commons.notifications.model.NotificationEvent
+import org.opensearch.commons.notifications.model.Slack
+import org.opensearch.commons.notifications.model.Webhook
+import org.opensearch.core.action.ActionListener
+import org.opensearch.core.action.ActionResponse
+import org.opensearch.core.index.shard.ShardId
+import org.opensearch.core.rest.RestStatus
+import org.opensearch.threadpool.ThreadPool
+import org.opensearch.transport.client.node.NodeClient
+import java.time.Instant
+import java.util.concurrent.CopyOnWriteArrayList
+
+/**
+ * A [NodeClient] that stands in for the Notifications plugin and for indexing. It answers config reads and
+ * sends for these channels:
+ * - [SLACK_CHANNEL_ID] and [WEBHOOK_CHANNEL_ID]: messaging channels.
+ * - [ACTIVE_RESPONSE_CHANNEL_ID]: an active_response channel.
+ * - [FORBIDDEN_CHANNEL_ID]: a config read fails with a security exception, as for a channel the user may not read.
+ * Any other id is not found. Every index request succeeds and creates the document [INDEXED_ID].
+ *
+ * It records every config read with the roles injected at the time, and every send request.
+ */
+internal class NotificationsClientStub private constructor(val threadContext: ThreadContext) :
+    NodeClient(Settings.EMPTY, threadPoolWith(threadContext)) {
+
+    constructor() : this(ThreadContext(Settings.EMPTY))
+
+    companion object {
+        const val SLACK_CHANNEL_ID = "slack-channel"
+        const val WEBHOOK_CHANNEL_ID = "webhook-channel"
+        const val ACTIVE_RESPONSE_CHANNEL_ID = "active-response-channel"
+        const val FORBIDDEN_CHANNEL_ID = "forbidden-channel"
+        const val INDEXED_ID = "instance-id"
+        private const val WAIT_MS = 5000L
+
+        private fun threadPoolWith(threadContext: ThreadContext): ThreadPool {
+            val threadPool: ThreadPool = mock()
+            whenever(threadPool.threadContext).thenReturn(threadContext)
+            return threadPool
+        }
+
+        private fun channel(id: String, type: ConfigType, data: BaseConfigData): NotificationConfigInfo = NotificationConfigInfo(
+            id,
+            Instant.ofEpochMilli(1603506908773),
+            Instant.ofEpochMilli(1603506908773),
+            NotificationConfig(id, "test channel", type, data)
+        )
+    }
+
+    data class ConfigRead(val channelId: String, val injectedRoles: String?)
+
+    val configReads = CopyOnWriteArrayList<ConfigRead>()
+    val sends = CopyOnWriteArrayList<SendNotificationRequest>()
+
+    private val channels = mapOf(
+        SLACK_CHANNEL_ID to channel(SLACK_CHANNEL_ID, ConfigType.SLACK, Slack("https://hooks.example.com/slack")),
+        WEBHOOK_CHANNEL_ID to channel(WEBHOOK_CHANNEL_ID, ConfigType.WEBHOOK, Webhook("https://hooks.example.com/webhook")),
+        ACTIVE_RESPONSE_CHANNEL_ID to channel(
+            ACTIVE_RESPONSE_CHANNEL_ID,
+            ConfigType.ACTIVE_RESPONSE,
+            ActiveResponse(type = "stateless", executable = "test-command", location = "defined-agent", agentId = "001")
+        )
+    )
+
+    /**
+     * Waits until [count] notifications were sent, for a delivery running in the background.
+     */
+    fun awaitSends(count: Int) {
+        val deadline = System.currentTimeMillis() + WAIT_MS
+        while (sends.size < count && System.currentTimeMillis() < deadline) {
+            Thread.sleep(10)
+        }
+    }
+
+    @Suppress("UNCHECKED_CAST")
+    override fun <Request : ActionRequest, Response : ActionResponse> doExecute(
+        action: ActionType<Response>,
+        request: Request,
+        listener: ActionListener<Response>
+    ) {
+        when (action.name()) {
+            GET_NOTIFICATION_CONFIG_ACTION_TYPE.name() ->
+                readConfig(request as GetNotificationConfigRequest, listener as ActionListener<GetNotificationConfigResponse>)
+            SEND_NOTIFICATION_ACTION_TYPE.name() ->
+                send(request as SendNotificationRequest, listener as ActionListener<SendNotificationResponse>)
+            IndexAction.NAME -> (listener as ActionListener<IndexResponse>).onResponse(
+                IndexResponse(ShardId("test-index", "_na_", 0), INDEXED_ID, 1, 1, 1, true)
+            )
+            else -> listener.onFailure(UnsupportedOperationException(action.name()))
+        }
+    }
+
+    private fun readConfig(request: GetNotificationConfigRequest, listener: ActionListener<GetNotificationConfigResponse>) {
+        val channelId = request.configIds.single()
+        configReads.add(ConfigRead(channelId, threadContext.getTransient(OPENSEARCH_SECURITY_INJECTED_ROLES)))
+        val channel = channels[channelId]
+        when {
+            channelId == FORBIDDEN_CHANNEL_ID -> listener.onFailure(
+                OpenSearchSecurityException("no permissions for [cluster:admin/opensearch/notifications/configs/get]", RestStatus.FORBIDDEN)
+            )
+            channel == null -> listener.onFailure(OpenSearchStatusException("$channelId not found", RestStatus.NOT_FOUND))
+            else -> listener.onResponse(GetNotificationConfigResponse(NotificationConfigSearchResult(listOf(channel))))
+        }
+    }
+
+    private fun send(request: SendNotificationRequest, listener: ActionListener<SendNotificationResponse>) {
+        sends.add(request)
+        listener.onResponse(SendNotificationResponse(NotificationEvent(request.eventSource)))
+    }
+}
