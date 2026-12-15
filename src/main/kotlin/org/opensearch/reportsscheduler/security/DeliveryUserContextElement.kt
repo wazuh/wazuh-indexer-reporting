@@ -21,8 +21,9 @@ import kotlin.coroutines.CoroutineContext
  * and the Notifications plugin filters channels by the user's backend roles. Each time the coroutine suspends,
  * the thread's previous context comes back, so the user's identity never stays on a shared thread.
  *
- * A user without roles, or no user at all, gets [NO_ROLES] instead. An empty role list is not injected,
- * and the calls would then run with the plugin's own privileges.
+ * Blank roles are left out. A user without other roles, or no user at all, gets [NO_ROLES] instead: an empty
+ * role list is not injected, and a blank role makes the security plugin reject the injected roles, and in both
+ * cases the calls would run with the plugin's own privileges.
  */
 internal class DeliveryUserContextElement(
     private val threadContext: ThreadContext,
@@ -44,7 +45,7 @@ internal class DeliveryUserContextElement(
     override fun updateThreadContext(context: CoroutineContext): ThreadContext.StoredContext {
         val previous = threadContext.stashContext()
         val injector = InjectSecurity(INJECTOR_ID, Settings.EMPTY, threadContext)
-        injector.injectRoles(user?.roles?.takeIf { it.isNotEmpty() } ?: listOf(NO_ROLES))
+        injector.injectRoles(user?.roles?.filter { it.isNotBlank() }?.takeIf { it.isNotEmpty() } ?: listOf(NO_ROLES))
         injector.injectUserInfo(user)
         return previous
     }

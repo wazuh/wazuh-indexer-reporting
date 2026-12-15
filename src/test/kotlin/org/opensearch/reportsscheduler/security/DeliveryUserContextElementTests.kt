@@ -103,6 +103,25 @@ internal class DeliveryUserContextElementTests {
     }
 
     @Test
+    fun `test a user with only blank roles gets the role that grants nothing`() {
+        val userWithBlankRoles = User("report-user", listOf("backend-role"), listOf("", " "), listOf())
+
+        val (beforeSuspension, afterSuspension) = runAs(userWithBlankRoles)
+
+        assertEquals("plugin|${DeliveryUserContextElement.NO_ROLES}", beforeSuspension.roles)
+        assertEquals("plugin|${DeliveryUserContextElement.NO_ROLES}", afterSuspension.roles)
+    }
+
+    @Test
+    fun `test blank roles are left out of the injected roles`() {
+        val userWithABlankRole = User("report-user", listOf("backend-role"), listOf("", "reports-role"), listOf())
+
+        val (beforeSuspension, _) = runAs(userWithABlankRole)
+
+        assertEquals("plugin|reports-role", beforeSuspension.roles)
+    }
+
+    @Test
     fun `test no user gets the role that grants nothing and no user info`() {
         val (beforeSuspension, afterSuspension) = runAs(null)
 
