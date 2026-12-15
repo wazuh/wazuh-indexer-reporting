@@ -5,20 +5,26 @@
 
 package org.opensearch.reportsscheduler.util
 
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import org.apache.logging.log4j.LogManager
 import org.opensearch.OpenSearchSecurityException
 import org.opensearch.OpenSearchStatusException
+import org.opensearch.commons.authuser.User
 import org.opensearch.commons.notifications.NotificationsPluginInterface
 import org.opensearch.commons.notifications.action.GetNotificationConfigRequest
 import org.opensearch.commons.notifications.action.GetNotificationConfigResponse
 import org.opensearch.commons.notifications.action.SendNotificationResponse
 import org.opensearch.commons.notifications.model.ChannelMessage
+import org.opensearch.commons.notifications.model.ConfigType
 import org.opensearch.commons.notifications.model.EventSource
 import org.opensearch.commons.notifications.model.NotificationConfigInfo
 import org.opensearch.commons.notifications.model.SeverityType
 import org.opensearch.core.action.ActionListener
 import org.opensearch.core.rest.RestStatus
 import org.opensearch.reportsscheduler.model.ReportDefinitionDetails
+import org.opensearch.reportsscheduler.security.DeliveryUserContextElement
 import org.opensearch.transport.client.Client
 import org.opensearch.transport.client.node.NodeClient
 import kotlin.coroutines.resume
@@ -27,10 +33,26 @@ import kotlin.coroutines.suspendCoroutine
 
 internal object NotificationApiUtils {
 
-    private val log = LogManager.getLogger(NotificationApiUtils::class)
+    private val log = LogManager.getLogger(NotificationApiUtils::class.java)
+    private val scope: CoroutineScope = CoroutineScope(Dispatchers.IO)
 
     /**
-     * Gets a NotificationConfigInfo object by ID if it exists.
+     * Channel types a report can be delivered to: the channels that carry a message. Any other type is
+     * skipped. An active_response channel, for example, makes the manager run a command on agents.
+     */
+    private val DELIVERABLE_CONFIG_TYPES = setOf(
+        ConfigType.SLACK,
+        ConfigType.CHIME,
+        ConfigType.MICROSOFT_TEAMS,
+        ConfigType.MATTERMOST,
+        ConfigType.WEBHOOK,
+        ConfigType.EMAIL,
+        ConfigType.SNS
+    )
+
+    /**
+     * Gets a NotificationConfigInfo object by ID, or null if it does not exist. Any other error, such as the
+     * Notifications plugin refusing the read to the user, is thrown.
      */
     private suspend fun getNotificationConfigInfo(client: NodeClient, id: String): NotificationConfigInfo? {
         return try {
@@ -40,9 +62,10 @@ internal object NotificationApiUtils {
         } catch (e: OpenSearchSecurityException) {
             throw e
         } catch (e: OpenSearchStatusException) {
-            if (e.status() == RestStatus.NOT_FOUND) {
-                log.debug("Notification config [$id] was not found")
+            if (e.status() != RestStatus.NOT_FOUND) {
+                throw e
             }
+            log.debug("Notification config [$id] was not found")
             null
         }
     }
@@ -104,21 +127,44 @@ internal object NotificationApiUtils {
     }
 
     /**
+     * Delivers a report to the notification channels of its definition, in the background and as [user].
+     *
+     * The delivery does not block the request that created the report instance. It runs with the identity
+     * of [user] (see [DeliveryUserContextElement]), so the user must be allowed to read each channel, and
+     * the Notifications plugin applies its own access checks for that user.
+     *
+     * @param client The NodeClient used to read the channels and send the notifications
+     * @param reportDefinitionDetails The report definition whose delivery settings name the channels
+     * @param id The id of the report instance, used to build the report link
+     * @param user The user the delivery runs as: the requester of an on-demand report, or the owner of
+     *             the definition of a scheduled one. Null when no user is known.
+     */
+    fun deliverInBackground(
+        client: NodeClient,
+        reportDefinitionDetails: ReportDefinitionDetails,
+        id: String,
+        user: User?
+    ) {
+        scope.launch(DeliveryUserContextElement(client.threadPool().threadContext, user)) {
+            onReportInstanceCreated(client, reportDefinitionDetails, id, user?.name)
+        }
+    }
+
+    /**
      * Handles the event when a report instance is created by sending notifications to all configured channels.
      *
-     * This function is called when a new report instance has been successfully created. It iterates through
-     * all notification channels configured in the report definition's delivery settings and sends a
-     * notification message to each valid channel. The notification includes the report details and a
-     * direct link to access the generated report.
+     * This function iterates through the notification channels configured in the report definition's
+     * delivery settings and sends a notification message to each channel that can receive a report. The
+     * notification includes the report details and a direct link to access the generated report. A channel
+     * that cannot be read, cannot receive reports or fails to send is logged and skipped; the other channels
+     * are still delivered.
      *
      * @param client The NodeClient used to interact with OpenSearch services and send notifications
      * @param reportDefinitionDetails The complete report definition containing delivery configuration,
      *                               notification channel IDs, message templates, and report metadata
      * @param id The unique identifier of the newly created report instance, used to generate
      *           the report access link and track the notification
-     *
-     * @throws OpenSearchSecurityException If there are security permissions issues accessing notification configs
-     * @throws OpenSearchStatusException If there are errors retrieving notification configurations or sending notifications
+     * @param userName The name of the user the delivery runs as, for the logs
      *
      * @see createNotification
      * @see getNotificationConfigInfo
@@ -126,25 +172,45 @@ internal object NotificationApiUtils {
     suspend fun onReportInstanceCreated(
         client: NodeClient,
         reportDefinitionDetails: ReportDefinitionDetails,
-        id: String
+        id: String,
+        userName: String?
     ) {
-        for (notificationChannelId in reportDefinitionDetails.reportDefinition.delivery!!.configIds) {
+        val delivery = reportDefinitionDetails.reportDefinition.delivery ?: return
+        for (notificationChannelId in delivery.configIds.filter { it.isNotBlank() }) {
+            deliverToChannel(client, notificationChannelId, reportDefinitionDetails, id, userName)
+        }
+    }
+
+    @Suppress("TooGenericExceptionCaught")
+    private suspend fun deliverToChannel(
+        client: NodeClient,
+        notificationChannelId: String,
+        reportDefinitionDetails: ReportDefinitionDetails,
+        id: String,
+        userName: String?
+    ) {
+        try {
             val notificationChannel: NotificationConfigInfo? = getNotificationConfigInfo(
                 client,
                 notificationChannelId
             )
-
-            if (notificationChannel != null) {
-                createNotification(
-                    client,
-                    notificationChannel,
-                    reportDefinitionDetails,
-                    id
-                )
-                log.info("Notification with id $id was sent.")
-            } else {
-                log.error("NotificationConfigInfo with id $notificationChannelId was not found.")
+            when {
+                notificationChannel == null ->
+                    log.error("NotificationConfigInfo with id $notificationChannelId was not found.")
+                notificationChannel.notificationConfig.configType !in DELIVERABLE_CONFIG_TYPES ->
+                    log.warn(
+                        "Report instance $id was not delivered to channel $notificationChannelId: channels of type " +
+                            "${notificationChannel.notificationConfig.configType} cannot receive reports."
+                    )
+                else -> {
+                    createNotification(client, notificationChannel, reportDefinitionDetails, id)
+                    log.info("Notification with id $id was sent.")
+                }
             }
+        } catch (e: OpenSearchStatusException) {
+            log.warn("Report instance $id was not delivered to channel $notificationChannelId as user [$userName]: ${e.message}")
+        } catch (e: Exception) {
+            log.error("Report instance $id was not delivered to channel $notificationChannelId as user [$userName]", e)
         }
     }
 }

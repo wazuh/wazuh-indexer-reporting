@@ -63,6 +63,7 @@ internal object ReportInstanceActions {
             request.statusText,
             request.inContextDownloadUrlPath
         )
+        // An in-context report is a download: it is never delivered to notification channels.
         val docId = ReportInstancesIndex.createReportInstance(reportInstance)
         docId ?: run {
             Metrics.REPORT_FROM_DEFINITION_SYSTEM_ERROR.counter.increment()
@@ -119,7 +120,7 @@ internal object ReportInstanceActions {
             reportDefinitionDetails,
             currentStatus
         )
-        val docId = ReportInstancesIndex.createReportInstance(reportInstance)
+        val docId = ReportInstancesIndex.createAndDeliverReportInstance(reportInstance, user)
         docId ?: run {
             Metrics.REPORT_FROM_DEFINITION_ID_SYSTEM_ERROR.counter.increment()
             throw OpenSearchStatusException("Report Instance Creation failed", RestStatus.INTERNAL_SERVER_ERROR)
