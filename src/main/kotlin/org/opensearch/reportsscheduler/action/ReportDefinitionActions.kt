@@ -119,12 +119,14 @@ internal object ReportDefinitionActions {
             throw OpenSearchStatusException("Permission denied for Report Definition ${request.reportDefinitionId}", RestStatus.FORBIDDEN)
         }
         val currentTime = Instant.now()
+        // A scheduled report is delivered with the roles in the access of its definition, so the definition takes
+        // the access of the user who saves it, like its tenant.
         val reportDefinitionDetails = ReportDefinitionDetails(
             request.reportDefinitionId,
             currentTime,
             currentReportDefinitionDetails.createdTime,
             UserAccessManager.getUserTenant(user),
-            currentReportDefinitionDetails.access,
+            UserAccessManager.getAllAccessInfo(user),
             request.reportDefinition
         )
         if (!ReportDefinitionsIndex.updateReportDefinition(request.reportDefinitionId, reportDefinitionDetails)) {

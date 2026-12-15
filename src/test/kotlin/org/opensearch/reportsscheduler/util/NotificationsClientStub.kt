@@ -11,8 +11,15 @@ import org.opensearch.OpenSearchSecurityException
 import org.opensearch.OpenSearchStatusException
 import org.opensearch.action.ActionRequest
 import org.opensearch.action.ActionType
+import org.opensearch.action.DocWriteResponse
+import org.opensearch.action.get.GetAction
+import org.opensearch.action.get.GetRequest
+import org.opensearch.action.get.GetResponse
 import org.opensearch.action.index.IndexAction
 import org.opensearch.action.index.IndexResponse
+import org.opensearch.action.update.UpdateAction
+import org.opensearch.action.update.UpdateRequest
+import org.opensearch.action.update.UpdateResponse
 import org.opensearch.common.settings.Settings
 import org.opensearch.common.util.concurrent.ThreadContext
 import org.opensearch.commons.ConfigConstants.OPENSEARCH_SECURITY_INJECTED_ROLES
@@ -33,8 +40,10 @@ import org.opensearch.commons.notifications.model.Slack
 import org.opensearch.commons.notifications.model.Webhook
 import org.opensearch.core.action.ActionListener
 import org.opensearch.core.action.ActionResponse
+import org.opensearch.core.common.bytes.BytesArray
 import org.opensearch.core.index.shard.ShardId
 import org.opensearch.core.rest.RestStatus
+import org.opensearch.index.get.GetResult
 import org.opensearch.threadpool.ThreadPool
 import org.opensearch.transport.client.node.NodeClient
 import java.time.Instant
@@ -46,9 +55,10 @@ import java.util.concurrent.CopyOnWriteArrayList
  * - [SLACK_CHANNEL_ID] and [WEBHOOK_CHANNEL_ID]: messaging channels.
  * - [ACTIVE_RESPONSE_CHANNEL_ID]: an active_response channel.
  * - [FORBIDDEN_CHANNEL_ID]: a config read fails with a security exception, as for a channel the user may not read.
- * Any other id is not found. Every index request succeeds and creates the document [INDEXED_ID].
+ * Any other id is not found. Every index request succeeds and creates the document [INDEXED_ID]. A get returns
+ * the source put in [documents] for its id, and an update of an existing document succeeds.
  *
- * It records every config read with the roles injected at the time, and every send request.
+ * It records every config read with the roles injected at the time, every send request and every update request.
  */
 internal class NotificationsClientStub private constructor(val threadContext: ThreadContext) :
     NodeClient(Settings.EMPTY, threadPoolWith(threadContext)) {
@@ -81,6 +91,8 @@ internal class NotificationsClientStub private constructor(val threadContext: Th
 
     val configReads = CopyOnWriteArrayList<ConfigRead>()
     val sends = CopyOnWriteArrayList<SendNotificationRequest>()
+    val documents = mutableMapOf<String, String>()
+    val updates = CopyOnWriteArrayList<UpdateRequest>()
 
     private val channels = mapOf(
         SLACK_CHANNEL_ID to channel(SLACK_CHANNEL_ID, ConfigType.SLACK, Slack("https://hooks.example.com/slack")),
@@ -116,6 +128,8 @@ internal class NotificationsClientStub private constructor(val threadContext: Th
             IndexAction.NAME -> (listener as ActionListener<IndexResponse>).onResponse(
                 IndexResponse(ShardId("test-index", "_na_", 0), INDEXED_ID, 1, 1, 1, true)
             )
+            GetAction.NAME -> answerGet(request as GetRequest, listener as ActionListener<GetResponse>)
+            UpdateAction.NAME -> answerUpdate(request as UpdateRequest, listener as ActionListener<UpdateResponse>)
             else -> listener.onFailure(UnsupportedOperationException(action.name()))
         }
     }
@@ -131,6 +145,20 @@ internal class NotificationsClientStub private constructor(val threadContext: Th
             channel == null -> listener.onFailure(OpenSearchStatusException("$channelId not found", RestStatus.NOT_FOUND))
             else -> listener.onResponse(GetNotificationConfigResponse(NotificationConfigSearchResult(listOf(channel))))
         }
+    }
+
+    private fun answerGet(request: GetRequest, listener: ActionListener<GetResponse>) {
+        val source = documents[request.id()]
+        listener.onResponse(
+            GetResponse(
+                GetResult(request.index(), request.id(), 1, 1, 1, source != null, source?.let { BytesArray(it) }, mapOf(), mapOf())
+            )
+        )
+    }
+
+    private fun answerUpdate(request: UpdateRequest, listener: ActionListener<UpdateResponse>) {
+        updates.add(request)
+        listener.onResponse(UpdateResponse(ShardId(request.index(), "_na_", 0), request.id(), 2, 1, 2, DocWriteResponse.Result.UPDATED))
     }
 
     private fun send(request: SendNotificationRequest, listener: ActionListener<SendNotificationResponse>) {
