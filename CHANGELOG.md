@@ -1,4 +1,4 @@
-## [v5.0.1]
+## [v5.0.4]
 
 ### Added
 
@@ -21,3 +21,4 @@
 |-------|---------|
 
 ## Prior versions
+- [v5.0.0](https://github.com/wazuh/wazuh-indexer-reporting/blob/v5.0.0/CHANGELOG.md)
