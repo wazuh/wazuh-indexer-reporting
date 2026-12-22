@@ -5,9 +5,6 @@
 
 package org.opensearch.reportsscheduler.index
 
-import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.launch
 import org.opensearch.ResourceAlreadyExistsException
 import org.opensearch.action.DocWriteResponse
 import org.opensearch.action.admin.indices.create.CreateIndexRequest
@@ -20,6 +17,7 @@ import org.opensearch.cluster.service.ClusterService
 import org.opensearch.common.unit.TimeValue
 import org.opensearch.common.xcontent.LoggingDeprecationHandler
 import org.opensearch.common.xcontent.XContentType
+import org.opensearch.commons.authuser.User
 import org.opensearch.core.xcontent.NamedXContentRegistry
 import org.opensearch.index.query.QueryBuilders
 import org.opensearch.reportsscheduler.ReportsSchedulerPlugin.Companion.LOG_PREFIX
@@ -109,7 +107,7 @@ internal object ReportInstancesIndex {
     }
 
     /**
-     * create a new doc for reportInstance
+     * create a new doc for reportInstance, without delivering the report to any notification channel
      * @param reportInstance the report instance
      * @return ReportInstance.id if successful, null otherwise
      * @throws java.util.concurrent.ExecutionException with a cause
@@ -125,16 +123,26 @@ internal object ReportInstancesIndex {
             log.warn("$LOG_PREFIX:createReportInstance - response:$response")
             null
         } else {
-            // -- Notify on report instance creation --
-            when (reportInstance.reportDefinitionDetails) {
-                null -> log.error("Report definition for ${reportInstance.id} is null")
-                else -> CoroutineScope(Dispatchers.IO).launch {
-                    NotificationApiUtils.onReportInstanceCreated(nodeClient, reportInstance.reportDefinitionDetails, response.id)
-                }
-            }
-
             response.id
         }
+    }
+
+    /**
+     * create a new doc for reportInstance, then deliver the report to the notification channels of its
+     * definition in the background
+     * @param reportInstance the report instance
+     * @param deliveryUser the user the delivery runs as: the requester of an on-demand report, or the owner
+     *                     of the definition of a scheduled one. Null when no user is known.
+     * @return ReportInstance.id if successful, null otherwise
+     * @throws java.util.concurrent.ExecutionException with a cause
+     */
+    fun createAndDeliverReportInstance(reportInstance: ReportInstance, deliveryUser: User?): String? {
+        val id = createReportInstance(reportInstance) ?: return null
+        when (val reportDefinitionDetails = reportInstance.reportDefinitionDetails) {
+            null -> log.error("Report definition for ${reportInstance.id} is null")
+            else -> NotificationApiUtils.deliverInBackground(nodeClient, reportDefinitionDetails, id, deliveryUser)
+        }
+        return id
     }
 
     /**
